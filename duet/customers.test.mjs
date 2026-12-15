@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {minute} from './public/rentals.mjs';
+import {apply,blank,demo,customerSummary,receiptData,withCustomers} from './public/model.mjs';
+
+const now=minute('2026-12-15T10:00');
+const send=(s,c)=>apply(s,c,'Dad',now);
+const pay=(s,amount,refund=false)=>send(s,{type:'payment',id:1,amount,method:'Cash',refund,reference:'ABC123',note:'Private'});
+test('same names do not combine, older records remain accessible, moves are explicit',()=>{
+ const s=demo(now);
+ const ana=customerSummary(s,1);
+ assert.equal(ana.jobs.length,2);
+ assert.equal(ana.completed,1);
+ assert.equal(ana.due,100000);
+ assert.equal(ana.paid,170000);
+ assert.equal(customerSummary(s,4).held,50000);
+ delete s.customers;
+ for(const j of s.jobs)delete j.customer;
+ withCustomers(s);
+ assert.equal(s.customers.length,s.jobs.length);
+ assert.notEqual(s.jobs[0].customer,s.jobs[4].customer);
+ const linked=send(s,{type:'linkCustomer',id:5,customer:1});
+ assert.equal(customerSummary(linked,1).jobs.length,2);
+ assert.equal(customerSummary(linked,5).jobs.length,0);
+ assert.throws(()=>send(s,{type:'linkCustomer',id:5,customer:444}));
+ assert.equal(withCustomers(linked).customers.length,s.jobs.length);
+});
+test('contact edits never rewrite earlier rental records or expose private notes',()=>{
+ let s=send(blank(),{type:'customer',data:{name:'New renter',phone:'123',address:'Taytay'}});
+ assert.equal(s.customers.length,1);
+ s=send(demo(now),{type:'customer',customer:1,data:{name:'Updated name',memo:'PRIVATE',phone:'456'}});
+ assert.equal(s.jobs[0].name,'Ana Reyes');
+ assert.equal(s.customers[0].phone,'456');
+ assert.ok(!JSON.stringify(receiptData(s,'P1')).includes('PRIVATE'));
+ assert.throws(()=>send(s,{type:'customer',customer:1,data:{name:'  '}}));
+});
+test('partial payments and refunds have separate, stable reprints after later changes',()=>{
+ let s=pay(demo(now),10025);
+ const key='P'+s.payments.at(-1).id,p=receiptData(s,key);
+ assert.equal(p.amount,10025);
+ assert.equal(p.reference,'ABC123');
+ assert.equal(p.remaining,89975);
+ assert.equal(p.net,60025);
+ assert.ok(!JSON.stringify(p).includes('Private'));
+ s=pay(s,25,true);
+ const refund=receiptData(s,'P'+s.payments.at(-1).id);
+ assert.equal(refund.amount,-25);
+ assert.equal(refund.remaining,90000);
+ s=send(s,{type:'cancel',id:1});
+ s=pay(s,10000,true);
+ assert.equal(receiptData(s,'P'+s.payments.at(-1).id).remaining,-50000);
+ s.jobs[0].name='New name';s.business='New business';
+ assert.deepEqual(receiptData(s,key),p);
+ assert.throws(()=>receiptData(s,'P999'));
+});
+test('receipts distinguish deposit flows and missing historical snapshots',()=>{
+ const s=demo(now);
+ const later=send(s,{type:'deposit',kind:'refund',id:4,amount:10000,method:'Cash'});
+ assert.equal(receiptData(later,'D4-1').held,50000);
+ assert.equal(receiptData(later,'D4-2').held,40000);
+ assert.equal(receiptData(later,'D4-2').amount,-10000);
+ delete s.payments.find(p=>p.id===1).receipt;
+ const old=receiptData(s,'P1');
+ assert.ok(old.legacy);
+ assert.equal(old.remaining,undefined);
+ assert.equal(old.amount,50000);
+});

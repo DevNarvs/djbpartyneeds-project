@@ -1,0 +1,10 @@
+/data/
+/dist/
+/node_modules/
+*.sqlite*
+*.db
+.env*
+*.csv
+*.pdf
+*.zip
+*.log
